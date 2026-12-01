@@ -284,25 +284,71 @@
   /* Borrador = estructura editable, en bolivianos decimales, tal como lo propone la IA o el intérprete local:
    * { tipo, items:[{nombre, productoId?, cantidad, precioUnitario}], total, pagos:[{metodo, monto}],
    *   cliente, categoria, descripcion, fecha } — cualquier campo puede ser null (= falta). */
+  // ---------- Reconocimiento de productos tolerante (voz) ----------
+  // Palabras que no identifican un producto (artículos y envases)
+  const VACIAS = ['de', 'del', 'con', 'los', 'las', 'para', 'la', 'el', 'en', 'un', 'una', 'y', 'caja', 'cajas', 'frasco', 'frascos',
+    'sobre', 'sobres', 'unidad', 'unidades', 'paquete', 'paquetes', 'botella', 'botellas', 'bolsa', 'bolsas', 'pote', 'potes'];
+  // Forma "como suena" en español: kokochi = cocochi, gano derma = ganoderma, bitamina = vitamina
+  function fonetico(w) {
+    return normalizar(w).replace(/\s+/g, '').replace(/ch/g, 'X').replace(/qu/g, 'k').replace(/c(?=[ei])/g, 's').replace(/c/g, 'k')
+      .replace(/z/g, 's').replace(/v/g, 'b').replace(/w/g, 'gu').replace(/ll/g, 'y').replace(/h/g, '').replace(/gu(?=[ei])/g, 'g')
+      .replace(/x/g, 'ks').replace(/(.)\1+/g, '$1');
+  }
+  function distancia(a, b) {
+    const m = a.length, n = b.length; if (!m) return n; if (!n) return m;
+    let prev = Array.from({ length: n + 1 }, (_, j) => j);
+    for (let i = 1; i <= m; i++) {
+      const cur = [i];
+      for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = cur;
+    }
+    return prev[n];
+  }
+  const parecido = (a, b) => 1 - distancia(a, b) / Math.max(a.length, b.length, 1);
+  function palabraCoincide(q, y) {
+    const fq = fonetico(q), fy = fonetico(y);
+    if (!fq || !fy) return false;
+    if (fq === fy || fq.replace(/(es|s)$/, '') === fy.replace(/(es|s)$/, '')) return true;
+    if (fq.length >= 4 && fy.startsWith(fq)) return true;                 // «gano» → «ganoderma»
+    if (Math.min(fq.length, fy.length) >= 4) return parecido(fq, fy) >= (fq.length >= 7 ? 0.72 : 0.78); // errores del dictado
+    return false;
+  }
+  const palabrasClave = s => normalizar(s).split(' ').filter(t => t.length > 1 && !VACIAS.includes(t));
+
+  /* Busca el producto aunque se digan solo las primeras 2–3 palabras o el dictado cometa errores.
+   * Si dos productos empatan, devuelve null para que la app pregunte (nunca elige al azar). */
   function buscarProducto(nombre, productos) {
     const n = normalizar(nombre);
     if (!n) return null;
     const lista = (productos || []).filter(p => p.activo !== false);
-    let p = lista.find(x => normalizar(x.nombre) === n);
-    if (p) return p;
-    const VACIAS = ['de', 'del', 'con', 'los', 'las', 'para', 'la', 'el', 'en', 'un', 'una', 'y'];
-    const tok = n.split(' ').filter(t => t.length > 1 && !VACIAS.includes(t));
-    // Todas las palabras dichas deben coincidir con el producto; si hay empate, es ambiguo y se pregunta.
-    const raiz = w => w.replace(/(es|s)$/, '');
+    const exacto = lista.find(x => normalizar(x.nombre) === n);
+    if (exacto) return exacto;
+    const q = palabrasClave(n);
+    if (!q.length) return null;
+    const jq = fonetico(q.join(''));
     const candidatos = [];
     for (const x of lista) {
-      const xt = normalizar(x.nombre).split(' ').filter(t => t.length > 1 && !VACIAS.includes(t));
-      const comunes = tok.filter(t => xt.some(y => y === t || raiz(y) === raiz(t))).length;
-      if (tok.length && comunes === tok.length) candidatos.push({ x, cobertura: comunes / xt.length });
+      const P = palabrasClave(x.nombre);
+      if (!P.length) continue;
+      let puntaje = 0;
+      // A) palabra por palabra (se permite una palabra sobrante si el resto coincide, empezando por la primera)
+      const coinciden = q.map(t => P.some(y => palabraCoincide(t, y)));
+      const aciertos = coinciden.filter(Boolean).length;
+      const empiezaIgual = palabraCoincide(q[0], P[0]);
+      if (aciertos === q.length || (q.length >= 3 && aciertos >= q.length - 1 && coinciden[0])) {
+        puntaje = aciertos / P.length + (empiezaIgual ? 0.5 : 0) + aciertos * 0.01;
+      }
+      // B) inicio del nombre completo, sin espacios («cocochi gano» / «gano derma»)
+      const jp = fonetico(P.join(''));
+      if (jq.length >= 4) {
+        const inicio = jp.slice(0, jq.length);
+        if (jp.startsWith(jq) || (jq.length >= 5 && parecido(jq, inicio) >= 0.8)) puntaje = Math.max(puntaje, jq.length / jp.length + 0.5);
+      }
+      if (puntaje > 0) candidatos.push({ x, puntaje });
     }
     if (!candidatos.length) return null;
-    candidatos.sort((a, b) => b.cobertura - a.cobertura);
-    if (candidatos.length > 1 && candidatos[0].cobertura === candidatos[1].cobertura) return null;
+    candidatos.sort((a, b) => b.puntaje - a.puntaje);
+    if (candidatos.length > 1 && Math.abs(candidatos[0].puntaje - candidatos[1].puntaje) < 1e-9) return null;
     return candidatos[0].x;
   }
 
@@ -451,9 +497,12 @@
     return pagos;
   }
 
+  // «3 en 1» dentro de un nombre de producto no es una cantidad: se une como «3en1»
+  const unirNumerosDeNombre = t => t.replace(/([a-zñ]) (\d+) en (\d+)\b/g, '$1 $2en$3');
+
   function interpretarTextoLocal(texto, productos) {
     const original = String(texto || '');
-    const t = palabrasANumeros(original);
+    const t = unirNumerosDeNombre(palabrasANumeros(original));
     const b = { tipo: detectarTipo(t), items: [], total: null, pagos: [], cliente: null, categoria: null, descripcion: null };
     const mCliente = t.match(/^(?:la |el |don |dona |senora |senor )?([a-zñ]+(?: [a-zñ]+)?) (?:me pago|me abono|me cancelo)\b/) ||
       t.match(/\b(?:a|cliente|senora|senor|don|dona|la|el)\s+(?:la |el |don |dona |senora |senor )?([a-zñ]+(?: [a-zñ]+)?)\s+(?:me pago|me abono|me cancelo|fiado|me debe|pago)/) ||
@@ -463,7 +512,7 @@
     const mTotal = t.match(/\b(?:total|en total|todo|son|fueron|fue)\s+(?:de\s+)?(\d+(?:[.,]\d+)?)/);
     if (b.tipo === 'compra' || b.tipo === 'venta') {
       // "3 cafe ganoderma a 85" | "3 cajas de te reishi por 85 cada uno"
-      const reItem = /(\d+(?:[.,]\d+)?)\s+(?:unidades?\s+de\s+|cajas?\s+de\s+|frascos?\s+de\s+|sobres?\s+de\s+|paquetes?\s+de\s+|botellas?\s+de\s+)?([a-zñ][a-zñ ]*?)\s+(?:a|en|por|de|cada uno a|a razon de)\s+(\d+(?:[.,]\d+)?)\s*(bs|bolivianos)?\s*(cada un[oa]|c u|la unidad|por unidad|cada|en total|total)?/g;
+      const reItem = /(\d+(?:[.,]\d+)?)\s+(?:unidades?\s+de\s+|cajas?\s+de\s+|frascos?\s+de\s+|sobres?\s+de\s+|paquetes?\s+de\s+|botellas?\s+de\s+)?([a-zñ](?:[a-zñ ]|\d+en\d+)*?)\s+(?:a|en|por|de|cada uno a|a razon de)\s+(\d+(?:[.,]\d+)?)\s*(bs|bolivianos)?\s*(cada un[oa]|c u|la unidad|por unidad|cada|en total|total)?/g;
       let m;
       while ((m = reItem.exec(t))) {
         const nombre = m[2].replace(/\b(de|del|el|la|los|las|unidades?|cajas?|frascos?|sobres?)\b/g, ' ').replace(/\s+/g, ' ').trim();
@@ -474,7 +523,7 @@
         b.items.push({ nombre, cantidad: cant, precioUnitario: esTotal ? null : precio, subtotal: esTotal ? precio : null });
       }
       if (!b.items.length) {
-        const m2 = t.match(/(?:compre|vendi|vendimos|compramos)\s+(\d+(?:[.,]\d+)?)\s+([a-zñ][a-zñ ]*)/);
+        const m2 = t.match(/(?:compre|vendi|vendimos|compramos)\s+(\d+(?:[.,]\d+)?)\s+([a-zñ](?:[a-zñ ]|\d+en\d+)*)/);
         if (m2) {
           const nombre = m2[2].split(/\s+(?:en|por|a|al|y|con|que|para)\s+/)[0].replace(/\b(de|del|unidades?|cajas?|frascos?|sobres?)\b/g, ' ').replace(/\s+/g, ' ').trim();
           b.items.push({ nombre, cantidad: Number(m2[1].replace(',', '.')), precioUnitario: null, subtotal: null });
@@ -507,11 +556,13 @@
   function nombreOriginal(original, nombreNormalizado) {
     const palabras = String(original || '').split(/\s+/).map(w => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')).filter(Boolean);
     const n = nombreNormalizado.split(' ').length;
-    for (let i = 0; i + n <= palabras.length; i++) {
-      const tramo = palabras.slice(i, i + n).join(' ');
-      if (normalizar(tramo) === nombreNormalizado) return tramo;
+    for (let extra = 0; extra <= 4; extra++) {
+      for (let i = 0; i + n + extra <= palabras.length; i++) {
+        const tramo = palabras.slice(i, i + n + extra).join(' ');
+        if (unirNumerosDeNombre(palabrasANumeros(tramo)) === nombreNormalizado) return tramo;
+      }
     }
-    return nombreNormalizado;
+    return nombreNormalizado.replace(/(\d+)en(\d+)/g, '$1 en $2');
   }
 
   // Corrección por voz sobre un borrador existente (respaldo local)
@@ -549,7 +600,7 @@
     aCentavos, aMilesimas, deMilesimas, formatoBs, formatoCant, importeLinea, uid, fechaLocal, normalizar,
     METODOS, TIPOS, CATEGORIAS_GASTO, calcularEstado, validarOperacion, posibleDuplicado, sumaPagos,
     resumenDia, cerrarCaja, efectivoInicialSugerido, alertasStock, buscarProducto, borradorAOperacion,
-    palabrasANumeros, interpretarTextoLocal, corregirBorradorLocal, esConfirmacion, esCancelacion, esCierre, detectarCategoria
+    palabrasANumeros, interpretarTextoLocal, fonetico, corregirBorradorLocal, esConfirmacion, esCancelacion, esCierre, detectarCategoria
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = MNR;
   else root.MNR = MNR;

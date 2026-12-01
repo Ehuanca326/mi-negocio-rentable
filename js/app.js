@@ -161,7 +161,7 @@
       const bajo = p.stockMinimoM > 0 && s.cantM <= p.stockMinimoM;
       const agotado = s.cantM <= 0;
       return `<button class="item prodfila" data-prod="${p.id}" ${resaltar.has(p.id) ? 'style="background:var(--accent-soft)"' : ''}>
-        <span class="grow" style="text-align:left"><b>${esc(p.nombre)}</b>${resaltar.has(p.id) ? ' <span class="chip venta">recién cargado</span>' : ''}<br><span class="small muted">${p.precioVentaCent != null ? 'Precio venta ' + bs(p.precioVentaCent) : 'Sin precio de venta'}</span></span>
+        <span class="grow" style="text-align:left"><b>${esc(p.nombre)}</b>${resaltar.has(p.id) ? ' <span class="chip venta">recién cargado</span>' : ''}<br><span class="small muted">${p.descripcion ? esc(p.descripcion) + ' · ' : ''}${p.precioVentaCent != null ? 'Precio venta ' + bs(p.precioVentaCent) : 'Sin precio de venta'}</span></span>
         <span style="text-align:right"><b class="num" style="font-size:1.25rem">${cant(s.cantM)}</b><br>${agotado ? '<span class="chip bad">agotado</span>' : bajo ? '<span class="chip warn">stock bajo</span>' : '<span class="small muted">en stock</span>'}</span></button>`;
     }).join('');
     return `<div class="card"><div class="row between"><h3>${opciones.titulo || 'Tus productos'} (${activos.length})</h3>${opciones.enlace === false ? '' : '<button class="btn" data-ir="inventario">Ver inventario</button>'}</div>
@@ -332,7 +332,8 @@
     let filas = '';
     op.lineas.forEach(l => {
       const nuevo = nuevosProductos.some(p => p.id === l.productoId);
-      filas += `<tr><td>${esc(l.nombre || '¿producto?')}${nuevo ? ' <span class="chip warn">nuevo</span>' : ''}<br><span class="small muted">${l.cantM ? cant(l.cantM) : '¿?'} × ${l.precioCent != null ? bs(l.precioCent) : '¿precio?'}</span></td><td class="n">${l.cantM && l.precioCent != null ? bs(M.importeLinea(l.cantM, l.precioCent)) : '—'}</td></tr>`;
+      const pr = S.productos.find(x => x.id === l.productoId);
+      filas += `<tr><td>${esc(l.nombre || '¿producto?')}${nuevo ? ' <span class="chip warn">nuevo</span>' : ''}${pr && pr.descripcion ? `<br><span class="small muted">${esc(pr.descripcion)}</span>` : ''}<br><span class="small muted">${l.cantM ? cant(l.cantM) : '¿?'} × ${l.precioCent != null ? bs(l.precioCent) : '¿precio?'}</span></td><td class="n">${l.cantM && l.precioCent != null ? bs(M.importeLinea(l.cantM, l.precioCent)) : '—'}</td></tr>`;
     });
     if (op.tipo === 'gasto') filas += `<tr><td>${esc(op.categoria || '¿categoría?')}${op.descripcion ? '<br><span class="small muted">' + esc(op.descripcion) + '</span>' : ''}</td><td class="n">${bs(op.totalCent)}</td></tr>`;
     if (op.tipo === 'cobro') filas += `<tr><td>Cliente: ${esc(op.cliente || '¿?')}</td><td class="n">${bs(op.totalCent)}</td></tr>`;
@@ -374,6 +375,18 @@
     return `${op.tipo === 'venta' ? 'Vendiste' : 'Compraste'} ${lineas}. Total ${n(op.totalCent)}, ${pagos}${op.cliente && op.tipo === 'venta' ? ', cliente ' + op.cliente : ''}.`;
   }
 
+  // «Reconocí: Cocochi Ganoderma 3 en 1 — café con cocochi y Ganoderma · tienes 8 · precio Bs 45,00»
+  function describirProducto(p) {
+    const e = estado(); const s = e.inventario[p.id] || { cantM: 0 };
+    return p.nombre + (p.descripcion ? ' — ' + p.descripcion : '') + ' · tienes ' + cant(s.cantM) + (p.precioVentaCent != null ? ' · precio ' + bs(p.precioVentaCent) : '');
+  }
+  function describirReconocidos() {
+    if (!S.borrador || !['venta', 'compra', 'ajuste'].includes(S.borrador.tipo)) return '';
+    const ps = (S.borrador.items || []).map(it => it.productoId ? S.productos.find(p => p.id === it.productoId) : M.buscarProducto(it.nombre, S.productos)).filter(Boolean);
+    if (!ps.length) return '';
+    return 'Reconocí: ' + ps.map(describirProducto).join(' | ');
+  }
+
   function nuevoBorrador(tipo, origen, extra) {
     S.borrador = Object.assign({ tipo, items: ['venta', 'compra', 'ajuste'].includes(tipo) ? [{ nombre: '', cantidad: null, precioUnitario: null }] : [], total: null, pagos: [], cliente: null, categoria: null, descripcion: null, motivo: null }, extra || {});
     S.ctx = { id: M.uid('o_'), origen: origen || 'formulario', textoOriginal: null, idsNuevos: {}, creadoEn: null };
@@ -384,7 +397,7 @@
 
   // ---------- Dictado ----------
   let finTimer = null;
-  function programarFinDictado() { clearTimeout(finTimer); finTimer = setTimeout(() => { if (S.escuchando && S.dictado) S.dictado.stop().catch(() => {}); }, 1800); }
+  function programarFinDictado() { clearTimeout(finTimer); finTimer = setTimeout(() => { if (S.escuchando && S.dictado) S.dictado.stop().catch(() => {}); }, 1200); }
   function pintarParcial() { const el = document.getElementById('parcial'); if (el) el.textContent = ((S.textoDictado || '') + ' ' + S.parcial).trim() || 'Escuchando…'; if (S.parcial) programarFinDictado(); }
   function alternarMic() {
     if (!S.dictado) return;
@@ -423,6 +436,8 @@
     S.borrador = Object.assign(S.borrador, nuevo);
     if (['venta', 'compra', 'ajuste'].includes(S.borrador.tipo) && !(S.borrador.items || []).length) S.borrador.items = [{ nombre: '', cantidad: null, precioUnitario: null }];
     S.ctx.via = viaIA ? 'ia' : 'reglas';
+    const reconocidos = describirReconocidos();
+    if (reconocidos) S.chat.push({ de: 'asist', texto: reconocidos });
     decir(preguntaSiguiente());
     pintar();
   }
@@ -449,7 +464,7 @@
 
   async function interpretarConIA(texto, anterior) {
     const e = estado();
-    const productos = S.productos.filter(p => p.activo !== false).map(p => ({ id: p.id, nombre: p.nombre, existencias: (e.inventario[p.id] || {}).cantM / 1000 || 0 }));
+    const productos = S.productos.filter(p => p.activo !== false).map(p => ({ id: p.id, nombre: p.nombre, descripcion: p.descripcion || undefined, existencias: (e.inventario[p.id] || {}).cantM / 1000 || 0 }));
     const deudores = Object.values(e.cxc).filter(c => c.saldoCent > 0).map(c => ({ cliente: c.nombre, debeBs: c.saldoCent / 100 }));
     const prompt = `Eres el asistente de registro de un pequeño comercio boliviano (moneda: bolivianos, Bs). Convierte lo que dijo el comerciante en un borrador JSON.
 REGLAS ESTRICTAS:
@@ -459,6 +474,7 @@ REGLAS ESTRICTAS:
 - pagos: metodo "efectivo", "qr" o "credito" (fiado, me debe, paga después). monto en Bs; si hay una sola forma de pago, monto puede ser null.
 - categoria (solo gastos), una de: ${JSON.stringify(M.CATEGORIAS_GASTO)}.
 - Números dichos en palabras: conviértelos ("ochenta con cincuenta" = 80.5).
+- El comerciante suele decir solo las primeras palabras del producto y el dictado puede escribirlo mal ("kokochi" = "Cocochi…", "gano derma" = "Ganoderma"). Si se parece claramente a UN producto de la lista, usa su productoId. Si podría ser dos o más, deja productoId en null y pon el nombre como lo dijo.
 ${anterior ? '- Esto es una CORRECCIÓN del borrador actual: devuelve el borrador completo con solo los cambios que pidió; conserva lo demás.\nBORRADOR ACTUAL: ' + JSON.stringify(anterior) : ''}
 PRODUCTOS DEL INVENTARIO: ${JSON.stringify(productos)}
 CLIENTES QUE DEBEN: ${JSON.stringify(deudores)}
@@ -701,6 +717,7 @@ Responde SOLO JSON: {"tipoDocumento":null,"esCompraOGasto":null,"proveedor":null
     abrirModal(`<h2>${p ? esc(p.nombre) : 'Nuevo producto'}</h2>
       <form id="fProd" class="card" style="border:0;padding:0">
         <label for="pNom">Nombre<input id="pNom" required value="${esc(p ? p.nombre : '')}"></label>
+        <label for="pDesc">Descripción (presentación, contenido, para qué sirve)<textarea id="pDesc" maxlength="160" placeholder="Ej.: Café con cocochi y Ganoderma, caja de 20 sobres">${esc(p && p.descripcion ? p.descripcion : '')}</textarea></label>
         <div class="grid2"><label for="pPv">Precio de venta sugerido (Bs)<input id="pPv" inputmode="decimal" value="${p && p.precioVentaCent != null ? esc((p.precioVentaCent / 100).toFixed(2).replace('.', ',')) : ''}"></label>
         <label for="pMin">Stock mínimo (alerta)<input id="pMin" inputmode="decimal" value="${p ? cant(p.stockMinimoM || 0) : '0'}"></label></div>
         ${p ? `<label class="row" style="flex-direction:row;align-items:center" for="pAct"><input id="pAct" type="checkbox" style="width:auto;min-height:0" ${p.activo !== false ? 'checked' : ''}> Producto activo</label>` : ''}
@@ -717,7 +734,7 @@ Responde SOLO JSON: {"tipoDocumento":null,"esCompraOGasto":null,"proveedor":null
         if (S.productos.some(x => x.id !== (p && p.id) && M.normalizar(x.nombre) === M.normalizar(nombre))) { toast('Ya existe un producto con ese nombre.'); return; }
         const pv = box.querySelector('#pPv').value.trim();
         const doc = Object.assign({}, p || { id: M.uid('p_'), kind: 'producto', unidad: 'unidad', creadoEn: new Date().toISOString() }, {
-          nombre, precioVentaCent: pv ? M.aCentavos(pv) : null, stockMinimoM: M.aMilesimas(box.querySelector('#pMin').value || 0) || 0,
+          nombre, descripcion: box.querySelector('#pDesc').value.trim().slice(0, 160) || null, precioVentaCent: pv ? M.aCentavos(pv) : null, stockMinimoM: M.aMilesimas(box.querySelector('#pMin').value || 0) || 0,
           activo: p ? box.querySelector('#pAct').checked : true, actualizadoEn: new Date().toISOString()
         });
         try { await guardarDoc(doc); cerrarModal(); toast('✓ Producto guardado'); pintar(); } catch (e) { toast(mensajeError(e), 5000); }
