@@ -305,54 +305,71 @@
     return prev[n];
   }
   const parecido = (a, b) => 1 - distancia(a, b) / Math.max(a.length, b.length, 1);
-  function palabraCoincide(q, y) {
+  // nivel 2 = igual o comienzo de palabra; 1 = parecido por error de dictado; 0 = no coincide
+  function nivelPalabra(q, y) {
     const fq = fonetico(q), fy = fonetico(y);
-    if (!fq || !fy) return false;
-    if (fq === fy || fq.replace(/(es|s)$/, '') === fy.replace(/(es|s)$/, '')) return true;
-    if (fq.length >= 4 && fy.startsWith(fq)) return true;                 // «gano» → «ganoderma»
-    if (Math.min(fq.length, fy.length) >= 4) return parecido(fq, fy) >= (fq.length >= 7 ? 0.72 : 0.78); // errores del dictado
-    return false;
+    if (!fq || !fy) return 0;
+    if (fq === fy || fq.replace(/(es|s)$/, '') === fy.replace(/(es|s)$/, '')) return 2;
+    if (fq.length >= 4 && fy.startsWith(fq)) return 2;                  // «gano» → «ganoderma»
+    if (Math.min(fq.length, fy.length) >= 4 && parecido(fq, fy) >= (fq.length >= 7 ? 0.72 : 0.78)) return 1;
+    return 0;
   }
+  const palabraCoincide = (q, y) => nivelPalabra(q, y) > 0;
   const palabrasClave = s => normalizar(s).split(' ').filter(t => t.length > 1 && !VACIAS.includes(t));
 
-  /* Busca el producto aunque se digan solo las primeras 2–3 palabras o el dictado cometa errores.
-   * Si dos productos empatan, devuelve null para que la app pregunte (nunca elige al azar). */
-  function buscarProducto(nombre, productos) {
+  /* Candidatos del CATÁLOGO para lo que se dijo, del más probable al menos probable.
+   * motivo: 'exacto' | 'alias' | 'palabras' (todas las palabras coinciden) | 'parcial' | 'difuso' (por parecido de sonido). */
+  function buscarCandidatos(nombre, productos) {
     const n = normalizar(nombre);
-    if (!n) return null;
+    if (!n) return [];
     const lista = (productos || []).filter(p => p.activo !== false);
-    const exacto = lista.find(x => normalizar(x.nombre) === n);
-    if (exacto) return exacto;
-    // Formas de decirlo que el comerciante enseñó a la app (p. ej. «aspirina» → Espirulina)
-    const porAlias = lista.filter(x => (x.alias || []).some(a => { const na = normalizar(a); return na === n || (na.length >= 4 && (n.startsWith(na + ' ') || fonetico(na) === fonetico(n))); }));
-    if (porAlias.length === 1) return porAlias[0];
+    const exactos = lista.filter(x => normalizar(x.nombre) === n);
+    if (exactos.length) return exactos.map(x => ({ producto: x, puntaje: 10, motivo: 'exacto' }));
+    const alias = lista.filter(x => (x.alias || []).some(a => { const na = normalizar(a); return na === n || (na.length >= 4 && (n.startsWith(na + ' ') || fonetico(na) === fonetico(n))); }));
+    if (alias.length) return alias.map(x => ({ producto: x, puntaje: 9, motivo: 'alias' }));
     const q = palabrasClave(n);
-    if (!q.length) return null;
+    if (!q.length) return [];
     const jq = fonetico(q.join(''));
-    const candidatos = [];
+    const res = [];
     for (const x of lista) {
       const P = palabrasClave(x.nombre);
       if (!P.length) continue;
-      let puntaje = 0;
-      // A) palabra por palabra (se permite una palabra sobrante si el resto coincide, empezando por la primera)
-      const coinciden = q.map(t => P.some(y => palabraCoincide(t, y)));
-      const aciertos = coinciden.filter(Boolean).length;
-      const empiezaIgual = palabraCoincide(q[0], P[0]);
-      if (aciertos === q.length || (q.length >= 3 && aciertos >= q.length - 1 && coinciden[0])) {
+      let puntaje = 0, motivo = '';
+      const niveles = q.map(t => Math.max(0, ...P.map(y => nivelPalabra(t, y))));
+      const aciertos = niveles.filter(v => v > 0).length;
+      const empiezaIgual = nivelPalabra(q[0], P[0]) > 0;
+      if (aciertos === q.length || (q.length >= 3 && aciertos >= q.length - 1 && niveles[0] > 0)) {
         puntaje = aciertos / P.length + (empiezaIgual ? 0.5 : 0) + aciertos * 0.01;
+        motivo = niveles.some(v => v === 1) ? 'difuso' : (aciertos === q.length ? 'palabras' : 'parcial');
       }
-      // B) inicio del nombre completo, sin espacios («cocochi gano» / «gano derma»)
       const jp = fonetico(P.join(''));
       if (jq.length >= 4) {
         const inicio = jp.slice(0, jq.length);
-        if (jp.startsWith(jq) || (jq.length >= 5 && parecido(jq, inicio) >= 0.8)) puntaje = Math.max(puntaje, jq.length / jp.length + 0.5);
+        if (jp.startsWith(jq) && jq.length / jp.length + 0.5 > puntaje) { puntaje = jq.length / jp.length + 0.5; motivo = 'palabras'; }
+        else if (jq.length >= 5 && parecido(jq, inicio) >= 0.8 && jq.length / jp.length + 0.45 > puntaje) { puntaje = jq.length / jp.length + 0.45; motivo = 'difuso'; }
       }
-      if (puntaje > 0) candidatos.push({ x, puntaje });
+      if (puntaje > 0) res.push({ producto: x, puntaje, motivo });
     }
-    if (!candidatos.length) return null;
-    candidatos.sort((a, b) => b.puntaje - a.puntaje);
-    if (candidatos.length > 1 && Math.abs(candidatos[0].puntaje - candidatos[1].puntaje) < 1e-9) return null;
-    return candidatos[0].x;
+    return res.sort((a, b) => b.puntaje - a.puntaje);
+  }
+
+  /* Un solo producto si no hay duda; null si no hay ninguno o si dos empatan (la app pregunta). */
+  function buscarProducto(nombre, productos) {
+    const c = buscarCandidatos(nombre, productos);
+    if (!c.length) return null;
+    if (c.length > 1 && Math.abs(c[0].puntaje - c[1].puntaje) < 1e-9) return null;
+    return c[0].producto;
+  }
+
+  /* ¿Se puede agregar sin preguntar? Solo si es inequívoco. */
+  function decisionProducto(candidatos) {
+    if (!candidatos.length) return { tipo: 'ninguno' };
+    const [a, b] = candidatos;
+    if ((a.motivo === 'exacto' || a.motivo === 'alias') && candidatos.filter(c => c.puntaje === a.puntaje).length === 1) return { tipo: 'seguro', producto: a.producto };
+    const margen = b ? a.puntaje - b.puntaje : Infinity;
+    if (a.motivo === 'palabras' && margen >= 0.2) return { tipo: 'seguro', producto: a.producto };
+    if (a.motivo === 'difuso' && !b && a.puntaje >= 1) return { tipo: 'seguro', producto: a.producto };
+    return { tipo: 'duda', opciones: candidatos.slice(0, 4).map(c => c.producto) };
   }
 
   /* Convierte un borrador en operación lista para validar.
@@ -534,7 +551,7 @@
       }
       b.items.forEach(it => {
         const p = buscarProducto(it.nombre, productos);
-        if (p) { it.productoId = p.id; it.nombre = p.nombre; }
+        if (p) { it.dicho = nombreOriginal(original, it.nombre); it.productoId = p.id; it.nombre = p.nombre; }
         else it.nombre = nombreOriginal(original, it.nombre);
       });
       if (mTotal) b.total = Number(mTotal[1].replace(',', '.'));
@@ -595,7 +612,52 @@
     return n;
   }
 
-  function esConfirmacion(texto) { return /^(si|sí|confirmo|confirmar|correcto|esta bien|ok|okey|dale|guardalo|guarda|registralo|confirmado|si confirmo)\b/.test(normalizar(texto)); }
+  /* «dos aspirinas 40 bolivianos, un cocochi a 45» → [{dicho, cantidad, precio, precioEsTotal, nombre}]
+   * También reconoce comandos: finalizar («listo», «cobra»), deshacer («borra el último»), cancelar, y la forma de pago. */
+  function interpretarFraseVenta(texto) {
+    const original = String(texto || '').trim();
+    let t = unirNumerosDeNombre(palabrasANumeros(original));
+    const r = { original, comando: null, pago: null, cliente: null, items: [] };
+    if (!t) return r;
+    if (/^(borra|borrar|quita|quitar|elimina|eliminar|deshacer|deshaz|anula)( (el|lo|eso|ese))?( (ultimo|ultima|anterior))?$/.test(t) || /(borra|quita|elimina|deshacer|deshaz)( el| la)? (ultimo|ultima|anterior)/.test(t)) { r.comando = 'deshacer'; return r; }
+    if (/cancela(r)?( (la|esta|toda la))? venta|^(cancela|cancelar|empezar de nuevo|nueva venta|vacia(r)?( la venta)?)$/.test(t)) { r.comando = 'cancelar'; return r; }
+    // forma de pago
+    const mFiado = t.match(/\b(?:fiado|fiao|a credito|me debe|debe)\b(?:\s+(?:a|para|de))?(?:\s+(?:la |el |don |dona |senora |senor ))?\s*([a-zñ]+(?: [a-zñ]+)?)?/);
+    if (/\b(efectivo|cash)\b/.test(t)) r.pago = 'efectivo';
+    if (/\b(qr|q r|transferencia)\b/.test(t)) r.pago = r.pago ? 'mixto' : 'qr';
+    if (mFiado) { r.pago = 'credito'; if (mFiado[1] && !/^(efectivo|qr|bs|bolivianos)$/.test(mFiado[1])) r.cliente = mFiado[1].split(' ').map(w => w[0].toUpperCase() + w.slice(1)).join(' '); }
+    t = t.replace(/\b(?:fiado|fiao|a credito|me debe|debe)\b(?:\s+(?:a|para|de))?(?:\s+(?:la |el |don |dona |senora |senor ))?(?:\s*[a-zñ]+(?: [a-zñ]+)?)?/, ' ')
+      .replace(/\b(?:(?:pago|pagado|pagaron|paga|cobra|cobrar|cobro|cobrado)\s+)?(?:en|con|por)?\s*(?:efectivo|cash|qr|q r|transferencia)\b/g, ' ');
+    if (/^\s*(listo|finalizar|finaliza|termina|terminar|eso es todo|es todo|nada mas|cobra|cobrar|cerrar venta|total)\s*$/.test(t)) { r.comando = 'finalizar'; return r; }
+    t = t.replace(/^\s*(listo|y)\s+/, ' ').replace(/\s+(listo|nada mas|es todo|eso es todo)\s*$/, ' ');
+    // separar productos: «…, …» · «… y 1 …» · «… mas …» · «… tambien …»
+    const segmentos = t.split(/\s*,\s*|\s+y\s+(?=\d|un\b|una\b)|\s+mas\s+|\s+tambien\s+|\s+otro\s+|\s+otra\s+/).map(x => x.trim()).filter(Boolean);
+    for (const seg of segmentos) {
+      const tok = seg.replace(/^(vendi|vende|vendo|vendimos|dame|deme|son|agrega|agregar|anota|anotar|pon|poner|lleva|llevo)\s+/, '').split(/\s+/).filter(Boolean);
+      if (tok.length && tok.every(w => /^\d+([.,]\d+)?$/.test(w) || ['bs', 'bolivianos', 'a', 'cada', 'uno', 'una'].includes(w)) && tok.filter(w => /^\d/.test(w)).length === 1) {
+        r.items.push({ dicho: seg, soloPrecio: Number(tok.find(w => /^\d/.test(w)).replace(',', '.')), porUnidad: /\b(a|cada)\b/.test(seg) }); continue;
+      }
+      let i = 0, cantidad = null, precio = null, porUnidad = false, nombre = [];
+      if (/^\d+([.,]\d+)?$/.test(tok[0] || '')) { cantidad = Number(tok[0].replace(',', '.')); i = 1; }
+      for (; i < tok.length; i++) {
+        const w = tok[i], sig = tok[i + 1] || '';
+        if (/^\d+([.,]\d+)?$/.test(w)) { precio = Number(w.replace(',', '.')); i++; break; }
+        if (['a', 'por', 'cada'].includes(w) && /^\d/.test(sig)) { porUnidad = w !== 'por'; continue; }
+        if (w === 'de' && sig === 'a') continue;
+        nombre.push(w);
+      }
+      const resto = tok.slice(i).join(' ');
+      if (/\b(cada un[oa]?|c u|la unidad|por unidad|cada)\b/.test(resto)) porUnidad = true;
+      nombre = nombre.filter(w => !['bs', 'bolivianos', 'boliviano', 'pesos', 'de', 'el', 'la', 'los', 'las', 'con'].includes(w)).join(' ').trim();
+      if (!nombre && precio !== null && cantidad === null) { r.items.push({ dicho: seg, soloPrecio: precio, porUnidad }); continue; }
+      if (!nombre) continue;
+      r.items.push({ dicho: seg, nombre, cantidad: cantidad === null ? 1 : cantidad, cantidadDicha: cantidad !== null, precio, precioEsTotal: precio !== null && !porUnidad });
+    }
+    if (!r.items.length && r.pago) r.comando = 'finalizar';
+    return r;
+  }
+
+  function esConfirmacion(texto) { return /^(si|sí|ya|confirmo|confirma|confirmalo|confirmar|confirmado|correcto|esta bien|ok|okey|dale|guardalo|guarda|guardar|registra|registralo|registrar|listo|de acuerdo|perfecto|exacto)\b/.test(normalizar(texto)); }
   function esCancelacion(texto) { return /^(cancela|cancelar|no guardes|borra|olvidalo|anula esto)\b/.test(normalizar(texto)); }
   function esCierre(texto) { return /cierre de hoy|cerrar (la )?caja|cierre del dia|cierre de caja/.test(normalizar(texto)); }
 
@@ -603,7 +665,7 @@
     aCentavos, aMilesimas, deMilesimas, formatoBs, formatoCant, importeLinea, uid, fechaLocal, normalizar,
     METODOS, TIPOS, CATEGORIAS_GASTO, calcularEstado, validarOperacion, posibleDuplicado, sumaPagos,
     resumenDia, cerrarCaja, efectivoInicialSugerido, alertasStock, buscarProducto, borradorAOperacion,
-    palabrasANumeros, interpretarTextoLocal, fonetico, corregirBorradorLocal, esConfirmacion, esCancelacion, esCierre, detectarCategoria
+    palabrasANumeros, interpretarTextoLocal, fonetico, buscarCandidatos, decisionProducto, interpretarFraseVenta, corregirBorradorLocal, esConfirmacion, esCancelacion, esCierre, detectarCategoria
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = MNR;
   else root.MNR = MNR;

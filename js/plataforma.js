@@ -175,7 +175,8 @@
       onPartial: f => h.partial.push(f), onFinal: f => h.final.push(f), onState: f => h.state.push(f),
       start() {
         return new Promise((resolve, reject) => {
-          rec = new SR(); rec.lang = 'es-BO'; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 5;
+          // En Android, el modo continuo de Chrome repite frases: se escucha frase por frase y la app reinicia sola.
+          rec = new SR(); rec.lang = 'es-BO'; rec.continuous = !/Android/i.test(navigator.userAgent); rec.interimResults = true; rec.maxAlternatives = 5;
           rec.onstart = () => { emitir('state', { state: 'listening' }); resolve(); };
           rec.onresult = ev => {
             let parcial = '';

@@ -12,7 +12,8 @@
     perfil: null, productos: [], operaciones: [], cierres: [],
     vista: 'inicio',
     borrador: null, ctx: null, chat: [], escuchando: false, parcial: '', procesando: false, guardando: false, dupAviso: null,
-    vozActiva: true, foto: null, cierreFecha: M.fechaLocal(), cierreContado: '', cierreInicial: null,
+    vozActiva: false, foto: null, modoVoz: null, ultimasAlternativas: null,
+    venta: null, cierreFecha: M.fechaLocal(), cierreContado: '', cierreInicial: null,
     filtroHist: 'todas', anulando: null
   };
   const store = { perfil: null, productos: new Map(), operaciones: new Map(), cierres: new Map() };
@@ -58,10 +59,15 @@
     S.user = user; S.cuenta = cuenta; S.demo = demo; S.instalar = instalar;
     window.addEventListener('mnr-instalable', () => pintar()); S.dictado = dictado; S.ia = ia; S.tts = tts;
     if (dictado) {
-      dictado.onPartial(({ text }) => { S.parcial = text; pintarParcial(); });
-      dictado.onFinal(({ text, alternativas }) => { S.textoDictado = ((S.textoDictado || '') + ' ' + elegirAlternativa(text, alternativas)).trim(); S.parcial = ''; pintarParcial(); programarFinDictado(); });
+      dictado.onPartial(({ text }) => { S.parcial = text; if (S.modoVoz === 'venta') pintarParcialVenta(); else pintarParcial(); });
+      dictado.onFinal(({ text, alternativas }) => {
+        S.ultimasAlternativas = alternativas || null;   // se guardan solo para ofrecer opciones; la transcripción NO se reemplaza
+        if (S.modoVoz === 'venta') { S.parcial = ''; procesarFraseVenta(text, alternativas); return; }
+        S.textoDictado = ((S.textoDictado || '') + ' ' + text).trim(); S.parcial = ''; pintarParcial(); programarFinDictado();
+      });
       dictado.onState(({ state }) => {
         const antes = S.escuchando; S.escuchando = state === 'listening';
+        if (S.modoVoz === 'venta') { if (antes && !S.escuchando) seguirEscuchandoVenta(); else pintarMicVenta(); return; }
         if (antes && !S.escuchando) finDictado(); else if (S.escuchando !== antes) pintar();
       });
     }
@@ -142,7 +148,12 @@
   }
 
   // ---------- Derivados ----------
-  const estado = () => M.calcularEstado(S.productos, S.operaciones);
+  // El estado (existencias, costos, fiados) se recalcula solo cuando cambian los datos: respuesta inmediata.
+  let cacheEstado = { prods: null, ops: null, valor: null };
+  const estado = () => {
+    if (cacheEstado.prods !== S.productos || cacheEstado.ops !== S.operaciones) cacheEstado = { prods: S.productos, ops: S.operaciones, valor: M.calcularEstado(S.productos, S.operaciones) };
+    return cacheEstado.valor;
+  };
   const prodNombre = id => (S.productos.find(p => p.id === id) || {}).nombre || 'Producto';
   const iniciales = () => {
     const sug = M.efectivoInicialSugerido(S.cierres.map(c => ({ ...c })), S.cierreFecha);
@@ -179,7 +190,7 @@
     else if (S.errorCarga) html += `<div class="alerta bad">${esc(S.errorCarga)}</div>`;
     if (!S.sinConexion || S.modoPrueba) {
       if (!S.perfil) html += vistaRegistro();
-      else html += ({ inicio: vistaInicio, asistente: vistaAsistente, foto: vistaFoto, cierre: vistaCierre, inventario: vistaInventario, fiados: vistaFiados, historial: vistaHistorial, ajustes: vistaAjustes }[S.vista] || vistaInicio)();
+      else html += ({ inicio: vistaInicio, venta: vistaVenta, asistente: vistaAsistente, foto: vistaFoto, cierre: vistaCierre, inventario: vistaInventario, fiados: vistaFiados, historial: vistaHistorial, ajustes: vistaAjustes }[S.vista] || vistaInicio)();
     }
     // conservar lo que el usuario estaba escribiendo si la pantalla se redibuja (p. ej. llegan datos nuevos)
     const previo = document.getElementById('tTexto'); const texto = previo ? previo.value : ''; const enfocado = previo && document.activeElement === previo;
@@ -193,7 +204,7 @@
     $nav.innerHTML = '<div>' + items.map(([v, t, i]) => `<button data-ir="${v}" ${S.vista === v ? 'aria-current="page"' : ''}>${i}<span>${t}</span></button>`).join('') + '</div>';
     $nav.querySelectorAll('[data-ir]').forEach(b => b.onclick = () => ir(b.dataset.ir));
   }
-  function ir(v) { if (S.escuchando && S.dictado) S.dictado.stop().catch(() => {}); S.vista = v; if (v !== 'asistente' && v !== 'foto') { /* conserva el borrador si existe */ } pintar(); window.scrollTo(0, 0); }
+  function ir(v) { if (S.venta) S.venta.escuchar = false; if (S.escuchando && S.dictado) S.dictado.stop().catch(() => {}); S.vista = v; if (v !== 'asistente' && v !== 'foto') { /* conserva el borrador si existe */ } pintar(); window.scrollTo(0, 0); }
 
   function vistaSinConexion() {
     return `<div class="card"><h1>Mi Negocio Rentable</h1>
@@ -231,7 +242,7 @@
     return `<div class="top"><div><small>${esc(S.perfil.nombreNegocio)}</small><h1>Hola, ${esc(S.perfil.nombreCompleto.split(' ')[0])}</h1></div>
       <button class="btn" data-ir="ajustes" aria-label="Ajustes">Ajustes</button></div>
       <div class="big3">
-        <button class="big voz" data-acc="hablar">${ICON.mic}<span>Hablar<small>Compra, venta, gasto o cobro</small></span></button>
+        <button class="big voz" data-acc="vender">${ICON.mic}<span>Hablar<small>Vende dictando: «2 aspirinas 40»</small></span></button>
         <button class="big foto" data-acc="foto">${ICON.cam}<span>Tomar foto<small>Factura o comprobante</small></span></button>
         <button class="big cierre" data-ir="cierre">${ICON.caja}<span>Cierre de hoy<small>Ventas, caja y ganancia</small></span></button>
       </div>
@@ -247,7 +258,7 @@
         <div class="grid2">
           <button class="btn" data-nuevo="venta">Nueva venta</button><button class="btn" data-nuevo="compra">Nueva compra</button>
           <button class="btn" data-nuevo="gasto">Nuevo gasto</button><button class="btn" data-nuevo="cobro">Cobro de fiado</button>
-        </div></div>
+        </div><button class="btn voz" data-acc="hablar">${ICON.mic.replace('<svg', '<svg style="width:20px;height:20px;vertical-align:-4px"')} Compra, gasto o cobro por voz</button></div>
       ${listaProductos()}
       ${!S.productos.length ? '<div class="alerta info">Si ya tienes mercadería, usa <b>Inventario → Ajustar inventario</b> para cargar las existencias iniciales con su costo.</div>' : ''}`;
   }
@@ -330,10 +341,11 @@
     const { op, nuevosProductos, faltantes, errores } = convertir();
     const nombreTipo = { venta: 'VENTA', compra: 'COMPRA', gasto: 'GASTO', cobro: 'COBRO DE FIADO', ajuste: 'AJUSTE DE INVENTARIO' }[op.tipo];
     let filas = '';
-    op.lineas.forEach(l => {
+    op.lineas.forEach((l, idx) => {
       const nuevo = nuevosProductos.some(p => p.id === l.productoId);
+      const dicho = ((S.borrador.items || [])[idx] || {}).dicho;
       const pr = S.productos.find(x => x.id === l.productoId);
-      filas += `<tr><td>${esc(l.nombre || '¿producto?')}${nuevo ? ' <span class="chip warn">nuevo</span>' : ''}${pr && pr.descripcion ? `<br><span class="small muted">${esc(pr.descripcion)}</span>` : ''}<br><span class="small muted">${l.cantM ? cant(l.cantM) : '¿?'} × ${l.precioCent != null ? bs(l.precioCent) : '¿precio?'}</span></td><td class="n">${l.cantM && l.precioCent != null ? bs(M.importeLinea(l.cantM, l.precioCent)) : '—'}</td></tr>`;
+      filas += `<tr><td>${esc(l.nombre || '¿producto?')}${nuevo ? ' <span class="chip warn">nuevo</span>' : ''}${pr && pr.descripcion ? `<br><span class="small muted">${esc(pr.descripcion)}</span>` : ''}<br><span class="small muted">${l.cantM ? cant(l.cantM) : '¿?'} × ${l.precioCent != null ? bs(l.precioCent) : '¿precio?'}${dicho && M.normalizar(dicho) !== M.normalizar(l.nombre || '') ? ' · dijiste «' + esc(dicho) + '»' : ''}</span></td><td class="n">${l.cantM && l.precioCent != null ? bs(M.importeLinea(l.cantM, l.precioCent)) : '—'}</td></tr>`;
     });
     if (op.tipo === 'gasto') filas += `<tr><td>${esc(op.categoria || '¿categoría?')}${op.descripcion ? '<br><span class="small muted">' + esc(op.descripcion) + '</span>' : ''}</td><td class="n">${bs(op.totalCent)}</td></tr>`;
     if (op.tipo === 'cobro') filas += `<tr><td>Cliente: ${esc(op.cliente || '¿?')}</td><td class="n">${bs(op.totalCent)}</td></tr>`;
@@ -396,13 +408,6 @@
   function decir(texto) { S.chat.push({ de: 'asist', texto }); hablar(texto); }
 
   // ---------- Dictado ----------
-  // El micrófono propone varias transcripciones: se usa la primera que nombra un producto de tu inventario.
-  function elegirAlternativa(texto, alternativas) {
-    if (!alternativas || alternativas.length < 2 || !S.productos.length) return texto;
-    const nombraProducto = t => (M.interpretarTextoLocal(t, S.productos).items || []).some(i => i.productoId);
-    if (nombraProducto(texto)) return texto;
-    return alternativas.find(nombraProducto) || texto;
-  }
   let finTimer = null;
   function programarFinDictado() { clearTimeout(finTimer); finTimer = setTimeout(() => { if (S.escuchando && S.dictado) S.dictado.stop().catch(() => {}); }, 1200); }
   function pintarParcial() { const el = document.getElementById('parcial'); if (el) el.textContent = ((S.textoDictado || '') + ' ' + S.parcial).trim() || 'Escuchando…'; if (S.parcial) programarFinDictado(); }
@@ -410,7 +415,7 @@
     if (!S.dictado) return;
     if (S.escuchando) { S.dictado.stop().catch(() => {}); return; }
     if (S.tts) try { S.tts.stop(); } catch (e) { /* nada */ }
-    S.textoDictado = ''; S.parcial = '';
+    S.textoDictado = ''; S.parcial = ''; S.modoVoz = 'asistente';
     S.dictado.start().catch(e => {
       S.escuchando = false;
       if (e && e.code === 'not_granted') { S.dictado = null; decir('No tengo permiso para usar el micrófono. Puedes escribir o usar el micrófono del teclado.'); }
@@ -456,7 +461,7 @@
       tipo,
       items: Array.isArray(x.items) ? x.items.filter(i => i && (i.nombre || i.productoId)).map(i => {
         const p = i.productoId ? S.productos.find(q => q.id === i.productoId) : null;
-        return { nombre: p ? p.nombre : String(i.nombre || ''), productoId: p ? p.id : undefined, cantidad: num(i.cantidad), precioUnitario: num(i.precioUnitario), subtotal: num(i.subtotal) };
+        return { nombre: p ? p.nombre : String(i.nombre || ''), dicho: i.nombre ? String(i.nombre) : undefined, productoId: p ? p.id : undefined, cantidad: num(i.cantidad), precioUnitario: num(i.precioUnitario), subtotal: num(i.subtotal) };
       }) : [],
       total: num(x.total),
       pagos: Array.isArray(x.pagos) ? x.pagos.filter(p => p && M.METODOS.includes(p.metodo)).map(p => ({ metodo: p.metodo, monto: num(p.monto) })) : [],
@@ -531,6 +536,255 @@ Responde SOLO con JSON con esta forma exacta:
     pintar();
   }
   function descartar(msg) { S.borrador = null; S.ctx = null; S.dupAviso = null; if (msg) decir(msg); pintar(); }
+
+  // =====================================================================
+  // VENTA RÁPIDA: dictado continuo, carrito abierto, inventario solo al cobrar
+  // =====================================================================
+  function nuevaVenta() {
+    const previa = S.venta || {};
+    S.venta = { id: M.uid('o_'), lineas: [], historial: [], frases: [], duda: null, aviso: null, pago: 'efectivo', cliente: '', efectivoMixto: '',
+      escuchar: previa.escuchar || false, ultimaVenta: previa.ultimaVenta || null };
+  }
+
+  // Sonidos cortos (sin voz): ok = producto agregado, duda = elegir, venta = cobrada, deshacer
+  let audioCtx = null;
+  function prepararSonido() { try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state === 'suspended') audioCtx.resume(); } catch (e) { audioCtx = null; } }
+  function sonido(tipo) {
+    try {
+      if (!audioCtx) return;
+      const notas = { ok: [[880, 0.07]], duda: [[440, 0.09], [330, 0.13]], venta: [[660, 0.07], [990, 0.13]], deshacer: [[520, 0.06], [390, 0.09]] }[tipo] || [[880, 0.07]];
+      let t = audioCtx.currentTime;
+      for (const [f, d] of notas) {
+        const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+        o.type = 'sine'; o.frequency.value = f;
+        g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.28, t + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+        o.connect(g); g.connect(audioCtx.destination); o.start(t); o.stop(t + d + 0.02); t += d + 0.03;
+      }
+    } catch (e) { /* sin sonido */ }
+    try { if (navigator.vibrate) navigator.vibrate(tipo === 'duda' ? [40, 60, 40] : 25); } catch (e) { /* sin vibración */ }
+  }
+
+  const disponibleEnVenta = (pid, excluirUid) => {
+    const enCarrito = S.venta.lineas.filter(l => l.productoId === pid && l.uid !== excluirUid).reduce((a, l) => a + l.cantM, 0);
+    return ((estado().inventario[pid] || {}).cantM || 0) - enCarrito;
+  };
+
+  // Precio dicho → precio unitario en centavos. «2 aspirinas 40» = 40 en total, salvo que 40 sea el precio de catálogo por unidad.
+  function precioUnitario(p, it) {
+    if (it.precio === null || it.precio === undefined) return { precioCent: p.precioVentaCent != null ? p.precioVentaCent : null, origen: p.precioVentaCent != null ? 'catálogo' : null };
+    const dichoCent = M.aCentavos(it.precio), cantM = M.aMilesimas(it.cantidad);
+    if (!it.precioEsTotal || cantM === 1000) return { precioCent: dichoCent, origen: 'c/u' };
+    if (p.precioVentaCent != null && dichoCent === p.precioVentaCent) return { precioCent: dichoCent, origen: 'c/u' };
+    return { precioCent: Math.round(dichoCent * 1000 / cantM), origen: 'total', totalDichoCent: dichoCent };
+  }
+
+  function agregarLinea(p, it) {
+    const cantM = M.aMilesimas(it.cantidad) || 1000;
+    const pr = precioUnitario(p, it);
+    const linea = { uid: M.uid('l_'), productoId: p.id, nombre: p.nombre, cantM, precioCent: pr.precioCent, origenPrecio: pr.origen, totalDichoCent: pr.totalDichoCent || null, dicho: it.dicho || '' };
+    linea.sinStock = cantM > disponibleEnVenta(p.id);
+    S.venta.lineas.push(linea); S.venta.historial.push(linea.uid); S.venta.duda = null; S.venta.aviso = null; S.venta.ultimaLinea = linea.uid;
+    sonido(linea.sinStock || linea.precioCent === null ? 'duda' : 'ok');
+  }
+
+  function opcionesAlternativas(alternativas) {
+    const ids = new Set(), ops = [];
+    (alternativas || []).slice(1).forEach(a => M.interpretarFraseVenta(a).items.forEach(i => { if (!i.nombre) return; M.buscarCandidatos(i.nombre, S.productos).slice(0, 3).forEach(c => { if (!ids.has(c.producto.id)) { ids.add(c.producto.id); ops.push(c.producto); } }); }));
+    return ops;
+  }
+
+  function procesarFraseVenta(texto, alternativas) {
+    if (!S.venta) nuevaVenta();
+    const limpio = String(texto || '').trim(); if (!limpio) return;
+    // evita la misma frase repetida por el micrófono
+    const ahora = Date.now();
+    if (S.venta.ultimaFrase === M.normalizar(limpio) && ahora - (S.venta.ultimaFraseT || 0) < 1500) return;
+    S.venta.ultimaFrase = M.normalizar(limpio); S.venta.ultimaFraseT = ahora;
+    // compras, gastos, cobros y cierre siguen con el asistente
+    if (M.esCierre(limpio)) { S.venta.escuchar = false; if (S.escuchando && S.dictado) S.dictado.stop().catch(() => {}); S.vista = 'cierre'; pintar(); return; }
+    const tipoOtro = M.interpretarTextoLocal(limpio, S.productos).tipo;
+    if (tipoOtro === 'compra' || tipoOtro === 'gasto' || tipoOtro === 'cobro') {
+      S.venta.escuchar = false; S.modoVoz = null; if (S.escuchando && S.dictado) S.dictado.stop().catch(() => {});
+      S.vista = 'asistente'; S.chat = []; procesarTexto(limpio, 'voz'); return;
+    }
+    S.venta.frases.push(limpio);
+    const r = M.interpretarFraseVenta(limpio);
+    if (r.items.length === 1) r.items[0].dicho = limpio;   // se muestra exactamente lo que se transcribió
+    if (r.comando === 'deshacer') { deshacerUltimo(); return; }
+    if (r.comando === 'cancelar') { vaciarVenta(); return; }
+    for (const it of r.items) {
+      if (it.soloPrecio !== undefined) {
+        const l = S.venta.lineas.slice().reverse().find(x => x.precioCent === null) || S.venta.lineas[S.venta.lineas.length - 1];
+        if (l) { const cent = M.aCentavos(it.soloPrecio); l.precioCent = it.porUnidad || l.cantM === 1000 ? cent : Math.round(cent * 1000 / l.cantM); l.origenPrecio = it.porUnidad ? 'c/u' : 'total'; sonido('ok'); }
+        continue;
+      }
+      if (S.venta.duda) continue;  // primero se resuelve la duda pendiente
+      const dec = M.decisionProducto(M.buscarCandidatos(it.nombre, S.productos));
+      if (dec.tipo === 'seguro') agregarLinea(dec.producto, it);
+      else {
+        let opciones = dec.tipo === 'duda' ? dec.opciones : opcionesAlternativas(alternativas);
+        const sinCoincidencia = !opciones.length;
+        if (sinCoincidencia) opciones = S.productos.filter(p => p.activo !== false).slice(0, 12);
+        S.venta.duda = { it, opciones, sinCoincidencia }; sonido('duda');
+      }
+    }
+    if (r.pago) { S.venta.pago = r.pago === 'mixto' ? 'mixto' : r.pago; if (r.cliente) S.venta.cliente = r.cliente; }
+    if ((r.comando === 'finalizar' || r.pago) && S.venta.lineas.length && !S.venta.duda) { finalizarVenta(); return; }
+    if (r.comando === 'finalizar' && !S.venta.lineas.length) S.venta.aviso = 'La venta está vacía: dicta un producto, por ejemplo «2 aspirinas 40».';
+    pintar();
+  }
+
+  function elegirOpcion(pid) {
+    const d = S.venta && S.venta.duda; const p = S.productos.find(x => x.id === pid); if (!d || !p) return;
+    agregarLinea(p, d.it);
+    // aprender cómo se dijo, para no volver a preguntar (solo si no coincidía con ningún producto)
+    const dicho = M.normalizar(d.it.nombre || '');
+    if (d.sinCoincidencia && dicho && !(p.alias || []).map(M.normalizar).includes(dicho) && M.normalizar(p.nombre) !== dicho) {
+      guardarDoc(Object.assign({}, p, { alias: (p.alias || []).concat([dicho]).slice(-10), actualizadoEn: new Date().toISOString() }))
+        .then(() => { S.venta.aviso = `Aprendí: «${dicho}» es ${p.nombre}.`; pintar(); }).catch(() => {});
+    }
+    pintar();
+  }
+
+  function deshacerUltimo() {
+    if (!S.venta) return;
+    if (S.venta.duda) { S.venta.duda = null; sonido('deshacer'); pintar(); return; }
+    const uid = S.venta.historial.pop();
+    if (!uid) { S.venta.aviso = 'No hay nada que deshacer.'; pintar(); return; }
+    S.venta.lineas = S.venta.lineas.filter(l => l.uid !== uid);
+    S.venta.lineas.forEach(l => { l.sinStock = l.cantM > disponibleEnVenta(l.productoId, l.uid); });
+    sonido('deshacer'); S.venta.aviso = 'Se quitó el último producto.'; pintar();
+  }
+  function vaciarVenta() { const esc2 = S.venta.escuchar, ult = S.venta.ultimaVenta; nuevaVenta(); S.venta.escuchar = esc2; S.venta.ultimaVenta = ult; sonido('deshacer'); pintar(); }
+
+  const totalVenta = () => S.venta.lineas.reduce((a, l) => a + (l.precioCent != null ? M.importeLinea(l.cantM, l.precioCent) : 0), 0);
+  function problemasVenta() {
+    const v = S.venta, prob = [];
+    if (!v.lineas.length) prob.push('Agrega al menos un producto.');
+    if (v.duda) prob.push('Elige el producto pendiente.');
+    v.lineas.filter(l => l.precioCent === null).forEach(l => prob.push(`Falta el precio de ${l.nombre}.`));
+    v.lineas.filter(l => l.sinStock).forEach(l => prob.push(`No hay suficiente ${l.nombre}: quedan ${cant(Math.max(0, disponibleEnVenta(l.productoId, l.uid)))}.`));
+    if (v.pago === 'credito' && !String(v.cliente || '').trim()) prob.push('Escribe el nombre del cliente que lleva fiado.');
+    if (v.pago === 'mixto') { const ef = M.aCentavos(v.efectivoMixto); if (ef === null || ef <= 0 || ef >= totalVenta()) prob.push('Indica cuánto pagó en efectivo (el resto va por QR).'); }
+    return prob;
+  }
+
+  async function finalizarVenta() {
+    const v = S.venta; if (!v || S.guardando) return;
+    const prob = problemasVenta();
+    if (prob.length) { v.aviso = prob[0]; sonido('duda'); pintar(); return; }
+    const total = totalVenta();
+    const pagos = v.pago === 'mixto' ? [{ metodo: 'efectivo', monto: M.aCentavos(v.efectivoMixto) / 100 }, { metodo: 'qr', monto: (total - M.aCentavos(v.efectivoMixto)) / 100 }] : [{ metodo: v.pago, monto: total / 100 }];
+    const b = { tipo: 'venta', items: v.lineas.map(l => ({ productoId: l.productoId, nombre: l.nombre, cantidad: l.cantM / 1000, precioUnitario: l.precioCent / 100 })), pagos, cliente: v.pago === 'credito' ? v.cliente.trim() : (v.cliente || '').trim() || null };
+    const ctx = { id: v.id, creadoEn: new Date().toISOString(), origen: 'voz', textoOriginal: v.frases.join(' | ').slice(0, 1000) || null, usuarioId: S.uid || 'prueba' };
+    const { op, faltantes } = M.borradorAOperacion(b, S.productos, ctx);
+    const errores = faltantes.length ? faltantes : M.validarOperacion(op, S.productos, S.operaciones);
+    if (errores.length) { v.aviso = errores[0]; sonido('duda'); pintar(); return; }
+    op.interpretacion = 'venta-rapida';
+    S.guardando = true; pintar();
+    try {
+      await guardarDoc(op);   // un solo registro por venta: el inventario se descuenta una única vez
+      S.guardando = false;
+      const escuchar = v.escuchar;
+      S.venta.ultimaVenta = { id: op.id, totalCent: op.totalCent, n: op.lineas.length, pago: v.pago };
+      nuevaVenta(); S.venta.escuchar = escuchar;
+      sonido('venta');
+      const bajos = M.alertasStock(S.productos, estado()).filter(p => op.lineas.some(l => l.productoId === p.id));
+      if (bajos.length) S.venta.aviso = 'Queda poco de: ' + bajos.map(p => p.nombre).join(', ') + '.';
+    } catch (e) { S.guardando = false; v.aviso = mensajeError(e); sonido('duda'); }
+    pintar();
+  }
+
+  async function deshacerUltimaVenta() {
+    const u = S.venta && S.venta.ultimaVenta; if (!u) return;
+    const op = { id: M.uid('o_'), kind: 'operacion', tipo: 'anulacion', fecha: M.fechaLocal(), creadoEn: new Date().toISOString(), anulaA: u.id, motivo: 'Deshecha desde venta rápida', lineas: [], pagos: [], totalCent: 0, origen: 'voz', usuarioId: S.uid || 'prueba' };
+    const err = M.validarOperacion(op, S.productos, S.operaciones);
+    if (err.length) { S.venta.aviso = err[0]; pintar(); return; }
+    try { await guardarDoc(op); S.venta.ultimaVenta = null; S.venta.aviso = 'Venta deshecha. El inventario volvió a como estaba (queda en el historial como anulada).'; sonido('deshacer'); }
+    catch (e) { S.venta.aviso = mensajeError(e); }
+    pintar();
+  }
+
+  // micrófono continuo: al terminar una frase sigue escuchando, si el navegador lo permite
+  function micVenta() {
+    prepararSonido();
+    if (!S.dictado) return;
+    if (S.venta.escuchar) { S.venta.escuchar = false; if (S.escuchando) S.dictado.stop().catch(() => {}); pintarMicVenta(); return; }
+    S.venta.escuchar = true; S.modoVoz = 'venta'; S.parcial = '';
+    if (S.tts) try { S.tts.stop(); } catch (e) { /* nada */ }
+    S.dictado.start().catch(e => { S.venta.escuchar = false; S.escuchando = false; if (e && e.code === 'not_granted') { S.dictado = null; S.venta.aviso = 'Sin permiso de micrófono: escribe abajo o usa el micrófono del teclado.'; } pintar(); });
+    S.escuchando = true; pintarMicVenta();
+  }
+  function seguirEscuchandoVenta() {
+    if (!S.venta || !S.venta.escuchar || S.vista !== 'venta' || !S.dictado) { pintarMicVenta(); return; }
+    setTimeout(() => {
+      if (!S.venta.escuchar || S.escuchando || S.vista !== 'venta') return;
+      S.dictado.start().then(() => { S.escuchando = true; pintarMicVenta(); }).catch(() => { S.venta.escuchar = false; S.venta.aviso = 'Toca el micrófono para seguir dictando.'; pintar(); });
+    }, 250);
+    pintarMicVenta();
+  }
+  function pintarMicVenta() {
+    const b = document.getElementById('micVenta'), t = document.getElementById('estadoMic');
+    if (b) b.classList.toggle('on', !!(S.venta && S.venta.escuchar));
+    if (t) t.textContent = S.venta && S.venta.escuchar ? 'Escuchando… dicta los productos uno tras otro' : 'Toca el micrófono y dicta: «2 aspirinas 40»';
+  }
+  function pintarParcialVenta() { const el = document.getElementById('parcialVenta'); if (el) el.textContent = S.parcial || ' '; }
+
+  function vistaVenta() {
+    if (!S.venta) nuevaVenta();
+    const v = S.venta, total = totalVenta(), prob = problemasVenta();
+    const hoy = M.resumenDia(S.productos, S.operaciones, M.fechaLocal(), 0);
+    const lineas = v.lineas.map(l => {
+      const nuevo = l.uid === v.ultimaLinea;
+      return `<button class="item prodfila" data-linea="${l.uid}" ${nuevo ? 'style="background:var(--accent-soft)"' : ''}>
+        <span class="grow" style="text-align:left"><b>${esc(l.nombre)}</b> ${l.sinStock ? '<span class="chip bad">sin stock</span>' : ''}${l.precioCent === null ? ' <span class="chip warn">falta precio</span>' : ''}
+          <br><span class="small muted">${cant(l.cantM)} × ${l.precioCent != null ? bs(l.precioCent) : '¿?'}${l.origenPrecio === 'catálogo' ? ' (precio de catálogo)' : ''}${l.dicho ? ' · dijiste «' + esc(l.dicho) + '»' : ''}</span></span>
+        <span class="num" style="font-weight:700;font-size:1.1rem">${l.precioCent != null ? bs(M.importeLinea(l.cantM, l.precioCent)) : '—'}</span></button>`;
+    }).join('');
+    const duda = v.duda ? `<div class="card" style="border:2px solid var(--warn)"><b>${v.duda.sinCoincidencia ? `No encontré «${esc(v.duda.it.nombre)}» en tu catálogo. ¿Cuál es?` : `¿Cuál producto es «${esc(v.duda.it.nombre)}»?`}</b>
+        <span class="small muted">${cant(M.aMilesimas(v.duda.it.cantidad) || 1000)} unidad(es)${v.duda.it.precio != null ? ' · Bs ' + esc(String(v.duda.it.precio)) : ''}</span>
+        <div class="grid2">${v.duda.opciones.map(p => `<button class="btn" data-opcion="${p.id}" style="min-height:56px">${esc(p.nombre)}<br><span class="small muted">quedan ${cant(disponibleEnVenta(p.id))}</span></button>`).join('')}</div>
+        <button class="btn" data-acc="descartarDuda">No es ninguno (descartar)</button></div>` : '';
+    const ult = v.ultimaVenta ? `<div class="alerta ok row between"><span><b>✓ Venta de ${bs(v.ultimaVenta.totalCent)} registrada</b> (${{ efectivo: 'efectivo', qr: 'QR declarado', credito: 'fiado', mixto: 'mixto' }[v.ultimaVenta.pago] || ''})</span><button class="btn" data-acc="deshacerVenta">Deshacer esa venta</button></div>` : '';
+    const pagos = [['efectivo', 'Efectivo'], ['qr', 'QR'], ['credito', 'Fiado'], ['mixto', 'Mixto']];
+    return `<div class="top"><div><h2>Venta rápida</h2><small>Hoy: ${hoy.nVentas} ventas · ${bs(hoy.ventasCent)}</small></div><button class="btn" data-ir="inicio">Salir</button></div>
+      ${ult}
+      ${S.dictado ? `<div class="card" style="flex-direction:row;align-items:center;gap:14px;padding:10px 14px"><button class="mic chico ${v.escuchar ? 'on' : ''}" id="micVenta" data-acc="micVenta" aria-label="Micrófono">${ICON.mic}</button>
+        <div class="grow"><div class="small muted" id="estadoMic">${v.escuchar ? 'Escuchando… dicta los productos uno tras otro' : 'Toca el micrófono y dicta: «2 aspirinas 40»'}</div>
+        <div id="parcialVenta" style="min-height:1.4em;font-style:italic">${esc(S.parcial || ' ')}</div></div></div>`
+        : '<div class="alerta info small">El micrófono de la app no está disponible aquí: escribe abajo o usa el micrófono del teclado.</div>'}
+      <form id="fVenta" class="row" onsubmit="return false"><input id="tVenta" class="grow" placeholder="Ej.: 2 aspirinas 40 · 1 cocochi" autocomplete="off"><button class="btn" type="submit">Agregar</button></form>
+      ${v.aviso ? `<div class="alerta ${/Aprendí|deshecha|quitó/.test(v.aviso) ? 'info' : ''}">${esc(v.aviso)}</div>` : ''}
+      ${duda}
+      <div class="card"><div class="row between"><h3>Venta abierta (${v.lineas.length})</h3>
+        <div class="row"><button class="btn" data-acc="deshacerLinea" ${v.lineas.length || v.duda ? '' : 'disabled'}>↶ Deshacer último</button><button class="btn" data-acc="vaciarVenta" ${v.lineas.length ? '' : 'disabled'}>Vaciar</button></div></div>
+        <div class="lista">${lineas || '<p class="small muted">Dicta un producto por frase, por ejemplo «2 aspirinas 40», «un cocochi a 45». Al terminar di «efectivo», «QR» o «fiado a Juan». Toca un producto para corregirlo.</p>'}</div>
+        <div class="total"><span>Total</span><span class="num">${bs(total)}</span></div></div>
+      <div class="card"><div class="seg">${pagos.map(([k, n]) => `<button data-pagoventa="${k}" aria-pressed="${v.pago === k}">${n}</button>`).join('')}</div>
+        ${v.pago === 'credito' ? `<label for="vCliente">Cliente que lleva fiado<input id="vCliente" value="${esc(v.cliente)}" placeholder="Nombre del cliente"></label>` : ''}
+        ${v.pago === 'mixto' ? `<label for="vEfectivo">¿Cuánto pagó en efectivo? (el resto va por QR)<input id="vEfectivo" inputmode="decimal" value="${esc(v.efectivoMixto)}"></label>` : ''}
+        <button class="btn pri lg" data-acc="cobrar" ${prob.length || S.guardando ? 'disabled' : ''}>${S.guardando ? 'Guardando…' : 'Cobrar ' + bs(total)}</button>
+        ${prob.length && v.lineas.length ? `<div class="small muted">${esc(prob[0])}</div>` : ''}
+        <p class="small muted">El inventario se descuenta solo al cobrar. Los pagos QR quedan como <b>declarados</b>.</p></div>
+      <button class="btn" data-acc="hablar">¿Compra, gasto o cobro? Usa el asistente</button>`;
+  }
+
+  function editarLinea(uid) {
+    const l = S.venta.lineas.find(x => x.uid === uid); if (!l) return;
+    abrirModal(`<h2>${esc(l.nombre)}</h2>${l.dicho ? `<p class="small muted">Dijiste: «${esc(l.dicho)}»</p>` : ''}
+      <div class="grid2"><label for="lCant">Cantidad<input id="lCant" inputmode="decimal" value="${cant(l.cantM)}"></label>
+      <label for="lPrecio">Precio unitario (Bs)<input id="lPrecio" inputmode="decimal" value="${l.precioCent != null ? (l.precioCent / 100).toFixed(2).replace('.', ',') : ''}"></label></div>
+      <div class="row"><button class="btn pri lg" id="mSi">Guardar</button><button class="btn peligro lg" id="mQuitar">Quitar</button></div>`, box => {
+      box.querySelector('#mQuitar').onclick = () => { S.venta.lineas = S.venta.lineas.filter(x => x.uid !== uid); S.venta.historial = S.venta.historial.filter(x => x !== uid); cerrarModal(); sonido('deshacer'); pintar(); };
+      box.querySelector('#mSi').onclick = () => {
+        const c = M.aMilesimas(box.querySelector('#lCant').value), pc = M.aCentavos(box.querySelector('#lPrecio').value);
+        if (!c || c <= 0) { toast('Escribe una cantidad válida.'); return; }
+        l.cantM = c; l.precioCent = pc; l.origenPrecio = 'c/u';
+        S.venta.lineas.forEach(x => { x.sinStock = x.cantM > disponibleEnVenta(x.productoId, x.uid); });
+        cerrarModal(); pintar();
+      };
+    });
+  }
 
   // ---------- Fotografía ----------
   function vistaFoto() {
@@ -689,7 +943,7 @@ Responde SOLO JSON: {"tipoDocumento":null,"esCompraOGasto":null,"proveedor":null
   function micCierre() {
     if (!S.dictado) return;
     if (S.escuchando) { S.dictado.stop().catch(() => {}); return; }
-    S.textoDictado = ''; S.modoMicCierre = true;
+    S.textoDictado = ''; S.modoMicCierre = true; S.modoVoz = 'cierre';
     S.dictado.start().catch(() => { S.escuchando = false; S.modoMicCierre = false; pintar(); });
     S.escuchando = true; pintar();
   }
@@ -877,6 +1131,13 @@ Responde SOLO JSON: {"tipoDocumento":null,"esCompraOGasto":null,"proveedor":null
       const a = b.dataset.acc;
       if (a === 'hablar') { S.vista = 'asistente'; if (!S.borrador) S.chat = [{ de: 'asist', texto: 'Te escucho. Dime qué compraste, vendiste, gastaste o cobraste. Por ejemplo: «vendí 3 café Ganoderma a 85 en efectivo».' }]; if (S.dictado) { S.textoDictado = ''; S.parcial = ''; S.dictado.start().catch(e => { S.escuchando = false; if (e && e.code === 'not_granted') S.dictado = null; pintar(); }); S.escuchando = true; } pintar(); }
       else if (a === 'mic') alternarMic();
+      else if (a === 'vender') { prepararSonido(); if (!S.venta) nuevaVenta(); S.vista = 'venta'; pintar(); if (S.dictado && !S.venta.escuchar) micVenta(); }
+      else if (a === 'micVenta') micVenta();
+      else if (a === 'cobrar') finalizarVenta();
+      else if (a === 'deshacerLinea') deshacerUltimo();
+      else if (a === 'vaciarVenta') vaciarVenta();
+      else if (a === 'deshacerVenta') deshacerUltimaVenta();
+      else if (a === 'descartarDuda') { S.venta.duda = null; pintar(); }
       else if (a === 'micCierre') micCierre();
       else if (a === 'foto') { S.vista = 'foto'; S.foto = null; S.borrador = null; pintar(); setTimeout(() => { const i = document.getElementById('inFoto'); if (i) i.click(); }, 50); }
       else if (a === 'cancelar') { if (S.escuchando && S.dictado) S.dictado.stop().catch(() => {}); if (S.borrador) abrirModal('<h2>¿Salir sin guardar?</h2><p>El borrador actual no se registrará.</p><div class="row"><button class="btn peligro lg" id="mSi">Salir sin guardar</button><button class="btn lg" id="mNo">Seguir aquí</button></div>', box => { box.querySelector('#mNo').onclick = cerrarModal; box.querySelector('#mSi').onclick = () => { cerrarModal(); descartar(); S.chat = []; ir('inicio'); }; }); else { S.chat = []; ir('inicio'); } }
@@ -937,6 +1198,13 @@ Responde SOLO JSON: {"tipoDocumento":null,"esCompraOGasto":null,"proveedor":null
       const r = document.getElementById('resumenBorrador'); if (r) { r.innerHTML = resumenBorrador(); r.querySelectorAll('[data-acc]').forEach(b => b.onclick = () => { const a = b.dataset.acc; if (a === 'confirmar') confirmar(); else if (a === 'mic') alternarMic(); else if (a === 'descartar') descartar('Descartado. No guardé nada.'); }); }
     });
     if (fB) fB.addEventListener('change', ev => { if (ev.target.tagName === 'SELECT' || ev.target.dataset.campo === 'nombre') pintar(); });
+    const fV = document.getElementById('fVenta');
+    if (fV) fV.onsubmit = ev => { ev.preventDefault(); prepararSonido(); const i = document.getElementById('tVenta'); const v = i.value.trim(); i.value = ''; if (v) { S.venta.ultimaFrase = null; procesarFraseVenta(v, null); } const j = document.getElementById('tVenta'); if (j) j.focus(); };
+    $app.querySelectorAll('[data-opcion]').forEach(b => b.onclick = () => elegirOpcion(b.dataset.opcion));
+    $app.querySelectorAll('[data-linea]').forEach(b => b.onclick = () => editarLinea(b.dataset.linea));
+    $app.querySelectorAll('[data-pagoventa]').forEach(b => b.onclick = () => { prepararSonido(); S.venta.pago = b.dataset.pagoventa; S.venta.aviso = null; pintar(); });
+    const vC = document.getElementById('vCliente'); if (vC) vC.oninput = () => { S.venta.cliente = vC.value; const btn = $app.querySelector('[data-acc=cobrar]'); if (btn) btn.disabled = problemasVenta().length > 0; };
+    const vE = document.getElementById('vEfectivo'); if (vE) vE.oninput = () => { S.venta.efectivoMixto = vE.value; const btn = $app.querySelector('[data-acc=cobrar]'); if (btn) btn.disabled = problemasVenta().length > 0; };
     const inC = document.getElementById('inCopia'); if (inC) inC.onchange = () => { const f = inC.files && inC.files[0]; if (f) restaurarCopia(f); };
     const inF = document.getElementById('inFoto');
     if (inF) inF.onchange = () => { const f = inF.files && inF.files[0]; if (f) procesarFoto(f); };
