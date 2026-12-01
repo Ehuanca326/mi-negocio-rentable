@@ -149,6 +149,25 @@
     return S.cierreInicial !== null ? S.cierreInicial : (sug ? sug.cent : 0);
   };
 
+  // ---------- Lista de productos cargados (inicio, asistente) ----------
+  function listaProductos(opciones) {
+    opciones = opciones || {};
+    const e = estado();
+    const activos = S.productos.filter(p => p.activo !== false);
+    if (!activos.length) return `<div class="card"><h3>Tus productos</h3><p class="small muted">Aún no tienes productos cargados. Registra una compra (por ejemplo «compré 10 cocochi a 30 en efectivo») y aparecerán aquí.</p></div>`;
+    const resaltar = new Set(opciones.resaltar || []);
+    const filas = activos.map(p => {
+      const s = e.inventario[p.id] || { cantM: 0, valorCent: 0 };
+      const bajo = p.stockMinimoM > 0 && s.cantM <= p.stockMinimoM;
+      const agotado = s.cantM <= 0;
+      return `<button class="item prodfila" data-prod="${p.id}" ${resaltar.has(p.id) ? 'style="background:var(--accent-soft)"' : ''}>
+        <span class="grow" style="text-align:left"><b>${esc(p.nombre)}</b>${resaltar.has(p.id) ? ' <span class="chip venta">recién cargado</span>' : ''}<br><span class="small muted">${p.precioVentaCent != null ? 'Precio venta ' + bs(p.precioVentaCent) : 'Sin precio de venta'}</span></span>
+        <span style="text-align:right"><b class="num" style="font-size:1.25rem">${cant(s.cantM)}</b><br>${agotado ? '<span class="chip bad">agotado</span>' : bajo ? '<span class="chip warn">stock bajo</span>' : '<span class="small muted">en stock</span>'}</span></button>`;
+    }).join('');
+    return `<div class="card"><div class="row between"><h3>${opciones.titulo || 'Tus productos'} (${activos.length})</h3>${opciones.enlace === false ? '' : '<button class="btn" data-ir="inventario">Ver inventario</button>'}</div>
+      <div class="lista">${filas}</div></div>`;
+  }
+
   // ---------- Pintado ----------
   function pintar() {
     if (!S.cargado) return;
@@ -229,13 +248,14 @@
           <button class="btn" data-nuevo="venta">Nueva venta</button><button class="btn" data-nuevo="compra">Nueva compra</button>
           <button class="btn" data-nuevo="gasto">Nuevo gasto</button><button class="btn" data-nuevo="cobro">Cobro de fiado</button>
         </div></div>
-      ${!S.productos.length ? '<div class="alerta info">Empieza registrando una compra: los productos se crean solos en tu inventario. Si ya tienes mercadería, usa <b>Inventario → Ajustar inventario</b> para cargar las existencias iniciales con su costo.</div>' : ''}`;
+      ${listaProductos()}
+      ${!S.productos.length ? '<div class="alerta info">Si ya tienes mercadería, usa <b>Inventario → Ajustar inventario</b> para cargar las existencias iniciales con su costo.</div>' : ''}`;
   }
 
   // ---------- Asistente (voz y borrador) ----------
   function vistaAsistente() {
     const hayDictado = !!S.dictado;
-    const chat = S.chat.map(m => `<div class="burbuja ${m.de}">${esc(m.texto)}</div>`).join('') +
+    const chat = S.chat.map(m => m.tipo === 'inventario' ? `<div class="burbuja asist" style="max-width:100%;width:100%;padding:0;border:0">${listaProductos({ titulo: 'Productos cargados en la app', resaltar: m.resaltar })}</div>` : `<div class="burbuja ${m.de}">${esc(m.texto)}</div>`).join('') +
       (S.escuchando ? `<div class="burbuja user parcial" id="parcial">${esc(((S.textoDictado || '') + ' ' + S.parcial).trim() || 'Escuchando…')}</div>` : '') +
       (S.procesando ? '<div class="burbuja asist parcial">Entendiendo lo que dijiste…</div>' : '');
     return `<div class="top"><h2>Asistente</h2><button class="btn" data-acc="cancelar">Salir</button></div>
@@ -261,6 +281,7 @@
           <label for="bi_c${i}">Cantidad${t === 'ajuste' ? ' (+ entra / − sale)' : ''}<input id="bi_c${i}" inputmode="decimal" data-item="${i}" data-campo="cantidad" value="${esc(it.cantidad ?? '')}"></label>
           <label for="bi_p${i}">${t === 'venta' ? 'Precio unitario (Bs)' : 'Costo unitario (Bs)'}<input id="bi_p${i}" inputmode="decimal" data-item="${i}" data-campo="precioUnitario" value="${esc(it.precioUnitario ?? '')}"></label>
         </div>
+        ${lista.length ? `<div class="row" style="gap:6px">${lista.map(p => `<button type="button" class="chip" style="cursor:pointer;padding:6px 10px;font-size:.85rem${M.normalizar(it.nombre) === M.normalizar(p.nombre) ? ';background:var(--ink);color:var(--surface)' : ''}" data-elegir="${i}" data-nombre="${esc(p.nombre)}">${esc(p.nombre)} · ${cant((e.inventario[p.id] || {}).cantM || 0)}</button>`).join('')}</div>` : ''}
         <div class="row between small muted"><span>${(() => { const p = M.buscarProducto(it.nombre, lista); return p ? 'Existencias: ' + cant((e.inventario[p.id] || {}).cantM || 0) + (p.precioVentaCent != null && t === 'venta' ? ' · precio sugerido ' + bs(p.precioVentaCent) : '') : (it.nombre ? (t === 'venta' ? 'No está en tu inventario' : 'Producto nuevo') : ''); })()}</span>
           ${(b.items || []).length > 1 ? `<button type="button" class="btn" data-quitar="${i}">Quitar</button>` : ''}</div></div>`).join('') +
         `<datalist id="dlProd">${lista.map(p => `<option value="${esc(p.nombre)}">`).join('')}</datalist>
@@ -470,6 +491,11 @@ Responde SOLO con JSON con esta forma exacta:
       S.borrador = null; S.ctx = null; S.dupAviso = null;
       decir(frase + ' ¿Algo más?');
       toast('✓ ' + frase);
+      if (op.tipo === 'compra' || op.tipo === 'ajuste') {
+        const activos = S.productos.filter(p => p.activo !== false).length;
+        S.chat.push({ de: 'asist', tipo: 'inventario', resaltar: op.lineas.map(l => l.productoId) });
+        hablar(frase + ' Ahora tienes ' + activos + (activos === 1 ? ' producto cargado.' : ' productos cargados.'));
+      }
       const bajos = M.alertasStock(S.productos, estado()).filter(p => op.lineas.some(l => l.productoId === p.id));
       if (bajos.length) decir('Atención: queda poco de ' + bajos.map(p => p.nombre).join(', ') + '.');
     } catch (e) { S.guardando = false; decir(mensajeError(e)); }
@@ -861,6 +887,12 @@ Responde SOLO JSON: {"tipoDocumento":null,"esCompraOGasto":null,"proveedor":null
       S.borrador.pagos = pagos; pintar();
     });
     $app.querySelectorAll('[data-quitar]').forEach(b => b.onclick = () => { S.borrador.items.splice(+b.dataset.quitar, 1); pintar(); });
+    $app.querySelectorAll('[data-elegir]').forEach(b => b.onclick = () => {
+      const it = S.borrador.items[+b.dataset.elegir]; const p = S.productos.find(x => x.nombre === b.dataset.nombre);
+      it.nombre = b.dataset.nombre; it.productoId = p ? p.id : undefined;
+      if (S.borrador.tipo === 'venta' && p && p.precioVentaCent != null && (it.precioUnitario === null || it.precioUnitario === undefined || it.precioUnitario === '')) it.precioUnitario = (p.precioVentaCent / 100).toFixed(2).replace('.', ',');
+      S.dupAviso = null; pintar();
+    });
     const fB = document.getElementById('fBorrador');
     if (fB) fB.addEventListener('input', ev => {
       const el = ev.target; const v = el.value;

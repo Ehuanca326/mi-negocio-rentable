@@ -480,7 +480,11 @@
           b.items.push({ nombre, cantidad: Number(m2[1].replace(',', '.')), precioUnitario: null, subtotal: null });
         }
       }
-      b.items.forEach(it => { const p = buscarProducto(it.nombre, productos); if (p) { it.productoId = p.id; it.nombre = p.nombre; } });
+      b.items.forEach(it => {
+        const p = buscarProducto(it.nombre, productos);
+        if (p) { it.productoId = p.id; it.nombre = p.nombre; }
+        else it.nombre = nombreOriginal(original, it.nombre);
+      });
       if (mTotal) b.total = Number(mTotal[1].replace(',', '.'));
       if (b.items.length === 1 && b.items[0].precioUnitario === null && b.items[0].subtotal === null && b.total !== null) b.items[0].subtotal = b.total;
       const tot = b.items.reduce((a, it) => a + (it.precioUnitario != null ? it.cantidad * it.precioUnitario : (it.subtotal || 0)), 0);
@@ -497,6 +501,17 @@
       if (b.tipo === 'cobro') b.pagos = b.pagos.filter(p => p.metodo !== 'credito');
     }
     return b;
+  }
+
+  // Recupera el nombre tal como se dijo/escribió (con tildes y ñ): «café» y no «cafe»
+  function nombreOriginal(original, nombreNormalizado) {
+    const palabras = String(original || '').split(/\s+/).map(w => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')).filter(Boolean);
+    const n = nombreNormalizado.split(' ').length;
+    for (let i = 0; i + n <= palabras.length; i++) {
+      const tramo = palabras.slice(i, i + n).join(' ');
+      if (normalizar(tramo) === nombreNormalizado) return tramo;
+    }
+    return nombreNormalizado;
   }
 
   // Corrección por voz sobre un borrador existente (respaldo local)
