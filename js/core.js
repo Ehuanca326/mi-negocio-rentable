@@ -323,6 +323,9 @@
     const lista = (productos || []).filter(p => p.activo !== false);
     const exacto = lista.find(x => normalizar(x.nombre) === n);
     if (exacto) return exacto;
+    // Formas de decirlo que el comerciante enseñó a la app (p. ej. «aspirina» → Espirulina)
+    const porAlias = lista.filter(x => (x.alias || []).some(a => { const na = normalizar(a); return na === n || (na.length >= 4 && (n.startsWith(na + ' ') || fonetico(na) === fonetico(n))); }));
+    if (porAlias.length === 1) return porAlias[0];
     const q = palabrasClave(n);
     if (!q.length) return null;
     const jq = fonetico(q.join(''));

@@ -175,13 +175,13 @@
       onPartial: f => h.partial.push(f), onFinal: f => h.final.push(f), onState: f => h.state.push(f),
       start() {
         return new Promise((resolve, reject) => {
-          rec = new SR(); rec.lang = 'es-BO'; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 1;
+          rec = new SR(); rec.lang = 'es-BO'; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 5;
           rec.onstart = () => { emitir('state', { state: 'listening' }); resolve(); };
           rec.onresult = ev => {
             let parcial = '';
             for (let i = ev.resultIndex; i < ev.results.length; i++) {
               const r = ev.results[i];
-              if (r.isFinal) emitir('final', { text: r[0].transcript.trim() }); else parcial += r[0].transcript;
+              if (r.isFinal) emitir('final', { text: r[0].transcript.trim(), alternativas: Array.from(r).map(a => a.transcript.trim()) }); else parcial += r[0].transcript;
             }
             if (parcial) emitir('partial', { text: parcial.trim() });
           };

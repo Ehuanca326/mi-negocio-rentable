@@ -59,7 +59,7 @@
     window.addEventListener('mnr-instalable', () => pintar()); S.dictado = dictado; S.ia = ia; S.tts = tts;
     if (dictado) {
       dictado.onPartial(({ text }) => { S.parcial = text; pintarParcial(); });
-      dictado.onFinal(({ text }) => { S.textoDictado = ((S.textoDictado || '') + ' ' + text).trim(); S.parcial = ''; pintarParcial(); programarFinDictado(); });
+      dictado.onFinal(({ text, alternativas }) => { S.textoDictado = ((S.textoDictado || '') + ' ' + elegirAlternativa(text, alternativas)).trim(); S.parcial = ''; pintarParcial(); programarFinDictado(); });
       dictado.onState(({ state }) => {
         const antes = S.escuchando; S.escuchando = state === 'listening';
         if (antes && !S.escuchando) finDictado(); else if (S.escuchando !== antes) pintar();
@@ -396,6 +396,13 @@
   function decir(texto) { S.chat.push({ de: 'asist', texto }); hablar(texto); }
 
   // ---------- Dictado ----------
+  // El micrófono propone varias transcripciones: se usa la primera que nombra un producto de tu inventario.
+  function elegirAlternativa(texto, alternativas) {
+    if (!alternativas || alternativas.length < 2 || !S.productos.length) return texto;
+    const nombraProducto = t => (M.interpretarTextoLocal(t, S.productos).items || []).some(i => i.productoId);
+    if (nombraProducto(texto)) return texto;
+    return alternativas.find(nombraProducto) || texto;
+  }
   let finTimer = null;
   function programarFinDictado() { clearTimeout(finTimer); finTimer = setTimeout(() => { if (S.escuchando && S.dictado) S.dictado.stop().catch(() => {}); }, 1200); }
   function pintarParcial() { const el = document.getElementById('parcial'); if (el) el.textContent = ((S.textoDictado || '') + ' ' + S.parcial).trim() || 'Escuchando…'; if (S.parcial) programarFinDictado(); }
@@ -464,7 +471,7 @@
 
   async function interpretarConIA(texto, anterior) {
     const e = estado();
-    const productos = S.productos.filter(p => p.activo !== false).map(p => ({ id: p.id, nombre: p.nombre, descripcion: p.descripcion || undefined, existencias: (e.inventario[p.id] || {}).cantM / 1000 || 0 }));
+    const productos = S.productos.filter(p => p.activo !== false).map(p => ({ id: p.id, nombre: p.nombre, descripcion: p.descripcion || undefined, tambienSeDice: (p.alias && p.alias.length) ? p.alias : undefined, existencias: (e.inventario[p.id] || {}).cantM / 1000 || 0 }));
     const deudores = Object.values(e.cxc).filter(c => c.saldoCent > 0).map(c => ({ cliente: c.nombre, debeBs: c.saldoCent / 100 }));
     const prompt = `Eres el asistente de registro de un pequeño comercio boliviano (moneda: bolivianos, Bs). Convierte lo que dijo el comerciante en un borrador JSON.
 REGLAS ESTRICTAS:
@@ -498,10 +505,16 @@ Responde SOLO con JSON con esta forma exacta:
     const dup = M.posibleDuplicado(op, S.operaciones);
     if (dup && S.dupAviso !== dup.id) { S.dupAviso = dup.id; decir('Ya registraste una operación igual hace un momento. Si es otra distinta, confirma de nuevo.'); pintar(); return; }
     if (S.ctx.via) op.interpretacion = S.ctx.via;
+    const aprendidos = (S.borrador.items || []).filter(it => it.nombreDicho && it.productoId);
     S.guardando = true; pintar();
     try {
       for (const p of nuevosProductos) if (!store.productos.has(p.id)) await guardarDoc(p);
       await guardarDoc(op);
+      for (const it of aprendidos) {
+        const p = S.productos.find(x => x.id === it.productoId); const dicho = M.normalizar(it.nombreDicho);
+        if (!p || !dicho || (p.alias || []).map(M.normalizar).includes(dicho)) continue;
+        try { await guardarDoc(Object.assign({}, p, { alias: (p.alias || []).concat([dicho]).slice(-10), actualizadoEn: new Date().toISOString() })); S.chat.push({ de: 'asist', texto: `Aprendí: cuando digas «${dicho}» entenderé ${p.nombre}.` }); } catch (e) { /* aprender es opcional */ }
+      }
       S.guardando = false;
       const frase = { venta: 'Venta registrada. Descontado del inventario.', compra: 'Compra registrada. Inventario actualizado.', gasto: 'Gasto registrado.', cobro: 'Cobro registrado. Se redujo la deuda del cliente.', ajuste: 'Ajuste de inventario registrado.' }[op.tipo];
       S.borrador = null; S.ctx = null; S.dupAviso = null;
@@ -717,6 +730,7 @@ Responde SOLO JSON: {"tipoDocumento":null,"esCompraOGasto":null,"proveedor":null
     abrirModal(`<h2>${p ? esc(p.nombre) : 'Nuevo producto'}</h2>
       <form id="fProd" class="card" style="border:0;padding:0">
         <label for="pNom">Nombre<input id="pNom" required value="${esc(p ? p.nombre : '')}"></label>
+        <label for="pAlias">Otras formas de decirlo (separadas por coma)<input id="pAlias" placeholder="Ej.: aspirina, espirulina" value="${esc((p && p.alias || []).join(', '))}"></label>
         <label for="pDesc">Descripción (presentación, contenido, para qué sirve)<textarea id="pDesc" maxlength="160" placeholder="Ej.: Café con cocochi y Ganoderma, caja de 20 sobres">${esc(p && p.descripcion ? p.descripcion : '')}</textarea></label>
         <div class="grid2"><label for="pPv">Precio de venta sugerido (Bs)<input id="pPv" inputmode="decimal" value="${p && p.precioVentaCent != null ? esc((p.precioVentaCent / 100).toFixed(2).replace('.', ',')) : ''}"></label>
         <label for="pMin">Stock mínimo (alerta)<input id="pMin" inputmode="decimal" value="${p ? cant(p.stockMinimoM || 0) : '0'}"></label></div>
@@ -734,7 +748,8 @@ Responde SOLO JSON: {"tipoDocumento":null,"esCompraOGasto":null,"proveedor":null
         if (S.productos.some(x => x.id !== (p && p.id) && M.normalizar(x.nombre) === M.normalizar(nombre))) { toast('Ya existe un producto con ese nombre.'); return; }
         const pv = box.querySelector('#pPv').value.trim();
         const doc = Object.assign({}, p || { id: M.uid('p_'), kind: 'producto', unidad: 'unidad', creadoEn: new Date().toISOString() }, {
-          nombre, descripcion: box.querySelector('#pDesc').value.trim().slice(0, 160) || null, precioVentaCent: pv ? M.aCentavos(pv) : null, stockMinimoM: M.aMilesimas(box.querySelector('#pMin').value || 0) || 0,
+          nombre, descripcion: box.querySelector('#pDesc').value.trim().slice(0, 160) || null,
+          alias: box.querySelector('#pAlias').value.split(',').map(a => M.normalizar(a)).filter(a => a.length >= 3).slice(0, 10), precioVentaCent: pv ? M.aCentavos(pv) : null, stockMinimoM: M.aMilesimas(box.querySelector('#pMin').value || 0) || 0,
           activo: p ? box.querySelector('#pAct').checked : true, actualizadoEn: new Date().toISOString()
         });
         try { await guardarDoc(doc); cerrarModal(); toast('✓ Producto guardado'); pintar(); } catch (e) { toast(mensajeError(e), 5000); }
@@ -906,6 +921,8 @@ Responde SOLO JSON: {"tipoDocumento":null,"esCompraOGasto":null,"proveedor":null
     $app.querySelectorAll('[data-quitar]').forEach(b => b.onclick = () => { S.borrador.items.splice(+b.dataset.quitar, 1); pintar(); });
     $app.querySelectorAll('[data-elegir]').forEach(b => b.onclick = () => {
       const it = S.borrador.items[+b.dataset.elegir]; const p = S.productos.find(x => x.nombre === b.dataset.nombre);
+      // si la voz dijo otra cosa que no se reconoció, la app la aprende al confirmar (p. ej. «aspirina» → Espirulina)
+      if (S.ctx && ['voz', 'texto'].includes(S.ctx.origen) && it.nombre && !it.productoId && M.normalizar(it.nombre) !== M.normalizar(b.dataset.nombre)) it.nombreDicho = it.nombre;
       it.nombre = b.dataset.nombre; it.productoId = p ? p.id : undefined;
       if (S.borrador.tipo === 'venta' && p && p.precioVentaCent != null && (it.precioUnitario === null || it.precioUnitario === undefined || it.precioUnitario === '')) it.precioUnitario = (p.precioVentaCent / 100).toFixed(2).replace('.', ',');
       S.dupAviso = null; pintar();
